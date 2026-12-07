@@ -1,34 +1,32 @@
 # Syncory
 
-Syncory is a team communication and collaboration platform that brings channels, direct messages, file sharing, and real-time presence to modern product teams.
+Real-time team collaboration: NestJS, vinext (Next.js API on Vite), MongoDB, Redis, Socket.io.
 
-## Quick Links
+Requires Node.js 22+.
 
-- [Product Overview](docs/overview.md)
-- [Setup Guide](docs/setup.md)
+## Quick start
 
-## Repository Layout
+```bash
+docker-compose up -d mongodb redis
 
-- `backend/` — NestJS API, WebSocket gateway, and background jobs.
-- `frontend/` — Next.js client for web users.
-- `docs/` — Product and operations documentation.
-- `docker-compose*.yml` — Local and production orchestration.
+cd backend && cp .env.example .env && npm install && npm run start:dev
+cd frontend && cp .env.example .env.local && npm install && npm run dev
+```
 
-## Getting Started
+http://localhost:3000 · API http://localhost:3001/api/v1 · Swagger http://localhost:3001/api/docs
 
-1. Clone the repository.
-2. Copy the example environment files (`.env.example`) into place.
-3. Follow the [Setup Guide](docs/setup.md) to run Syncory locally or deploy it.
+## Documentation
 
-## Community & Support
+Full docs: **[docs/index.md](./docs/index.md)**
 
-- Open an issue for bugs or feature requests.
-- Contributions are welcome via pull requests.
+Production (Docker Compose, nginx, Cloudflare): [docs/deployment/production.md](./docs/deployment/production.md)
 
-## Contributing
+## Stack
 
-This is a production-ready application—feel free to customize and extend it for your needs.
+**Backend:** NestJS, MongoDB, Redis, Socket.io  
+**Frontend:** vinext (Next.js App Router API on Vite 8), React 19, Zustand, React Query, Tailwind. Deploys to a Node server or Cloudflare Workers  
+**Ops:** Docker Compose
 
-## 📄 License
+## License
 
-MIT
+[MIT](./LICENSE)

@@ -60,7 +60,7 @@ export class Workspace extends Document {
 export const WorkspaceSchema = SchemaFactory.createForClass(Workspace);
 
 // Indexes
-WorkspaceSchema.index({ slug: 1 });
+// slug is indexed by `unique: true` on the prop
 WorkspaceSchema.index({ ownerId: 1 });
 WorkspaceSchema.index({ 'members.userId': 1 });
 WorkspaceSchema.index({ createdAt: -1 });

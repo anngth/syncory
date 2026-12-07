@@ -12,3 +12,7 @@ coverage
 .idea
 *.swp
 *.swo
+uploads
+logs
+.jwt-keys.json
+test

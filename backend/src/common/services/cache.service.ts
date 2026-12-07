@@ -1,10 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { RedisService } from './redis.service';
+import * as zlib from 'zlib';
+import { promisify } from 'util';
+
+const gzip = promisify(zlib.gzip);
+const gunzip = promisify(zlib.gunzip);
+// JSON never starts with this, so it cannot collide with an uncompressed value.
+const COMPRESSED_PREFIX = 'gz:';
 
 @Injectable()
 export class CacheService {
   private readonly logger = new Logger(CacheService.name);
   private readonly DEFAULT_TTL = 3600; // 1 hour
+  private readonly COMPRESSION_THRESHOLD = 1024; // 1KB - compress if data > 1KB
 
   constructor(private redisService: RedisService) {}
 
@@ -12,6 +20,15 @@ export class CacheService {
     try {
       const data = await this.redisService.get(key);
       if (!data) return null;
+
+      // Compressed values carry their own marker, so one GET sees a consistent value.
+      if (data.startsWith(COMPRESSED_PREFIX)) {
+        const decompressed = await gunzip(
+          Buffer.from(data.slice(COMPRESSED_PREFIX.length), 'base64'),
+        );
+        return JSON.parse(decompressed.toString()) as T;
+      }
+
       return JSON.parse(data) as T;
     } catch (error) {
       this.logger.error(`Cache get error for key ${key}:`, error);
@@ -22,26 +39,54 @@ export class CacheService {
   async set<T>(key: string, value: T, ttl: number = this.DEFAULT_TTL): Promise<void> {
     try {
       const data = JSON.stringify(value);
-      await this.redisService.set(key, data, ttl);
+
+      // Compress if data > 1KB
+      if (data.length > this.COMPRESSION_THRESHOLD) {
+        const compressed = await gzip(Buffer.from(data));
+        // A separate ":compressed" flag key raced with concurrent reads; keep the marker in the value.
+        await this.redisService.set(key, COMPRESSED_PREFIX + compressed.toString('base64'), ttl);
+
+        this.logger.debug(
+          `Cache compressed: ${key} (${data.length} -> ${compressed.length} bytes, ${Math.round((1 - compressed.length / data.length) * 100)}% saved)`,
+        );
+      } else {
+        await this.redisService.set(key, data, ttl);
+      }
     } catch (error) {
       this.logger.error(`Cache set error for key ${key}:`, error);
     }
   }
 
-  async delete(key: string): Promise<void> {
+  async delete(keyOrPattern: string): Promise<void> {
     try {
-      await this.redisService.del(key);
+      // Check if it's a pattern (contains *)
+      if (keyOrPattern.includes('*')) {
+        await this.deletePattern(keyOrPattern);
+      } else {
+        await this.redisService.del(keyOrPattern);
+        // Also delete compression metadata if exists
+        await this.redisService.del(`${keyOrPattern}:compressed`);
+      }
     } catch (error) {
-      this.logger.error(`Cache delete error for key ${key}:`, error);
+      this.logger.error(`Cache delete error for key ${keyOrPattern}:`, error);
     }
   }
 
-  async deletePattern(pattern: string): Promise<void> {
+  private async deletePattern(pattern: string): Promise<void> {
     try {
       const client = this.redisService.getClient();
-      const keys = await client.keys(pattern);
+      const keys: string[] = [];
+      let cursor = '0';
+      do {
+        const [next, batch] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+        cursor = next;
+        keys.push(...batch);
+      } while (cursor !== '0');
       if (keys.length > 0) {
-        await client.del(...keys);
+        // Also delete compression metadata
+        const compressionKeys = keys.map((key) => `${key}:compressed`);
+        await client.del(...keys, ...compressionKeys);
+        this.logger.log(`Deleted ${keys.length} keys matching pattern: ${pattern}`);
       }
     } catch (error) {
       this.logger.error(`Cache delete pattern error for ${pattern}:`, error);
@@ -82,7 +127,10 @@ export class CacheService {
     return `workspace:${workspaceId}:channels`;
   }
 
-  getChannelMessagesKey(channelId: string): string {
+  getChannelMessagesKey(channelId: string, page?: number, limit?: number): string {
+    if (page && limit) {
+      return `channel:${channelId}:messages:${page}:${limit}`;
+    }
     return `channel:${channelId}:messages`;
   }
 

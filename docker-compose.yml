@@ -1,4 +1,5 @@
-version: '3.8'
+# Local development only: weak fixed passwords, ports bound to this machine (127.0.0.1).
+# Production: docker-compose.prod.yml
 
 services:
   # MongoDB
@@ -7,7 +8,7 @@ services:
     container_name: syncory-mongodb
     restart: unless-stopped
     ports:
-      - '27017:27017'
+      - '127.0.0.1:27017:27017'
     environment:
       MONGO_INITDB_ROOT_USERNAME: admin
       MONGO_INITDB_ROOT_PASSWORD: admin123
@@ -29,7 +30,7 @@ services:
     container_name: syncory-redis
     restart: unless-stopped
     ports:
-      - '6379:6379'
+      - '127.0.0.1:6379:6379'
     command: redis-server --appendonly yes --requirepass redis123
     volumes:
       - redis_data:/data
@@ -50,7 +51,7 @@ services:
     container_name: syncory-backend
     restart: unless-stopped
     ports:
-      - '3001:3001'
+      - '127.0.0.1:3001:3001'
     environment:
       NODE_ENV: development
       PORT: 3001
@@ -58,20 +59,20 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: redis123
-      JWT_SECRET: your-super-secret-jwt-key-change-in-production
-      JWT_REFRESH_SECRET: your-super-secret-refresh-key-change-in-production
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-}
       JWT_EXPIRATION: 15m
       JWT_REFRESH_EXPIRATION: 7d
       CORS_ORIGIN: http://localhost:3000
       # AWS S3
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
-      AWS_S3_BUCKET: ${AWS_S3_BUCKET}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-}
       AWS_S3_REGION: ${AWS_S3_REGION:-us-east-1}
       # Cloudinary
-      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME}
-      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY}
-      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
       # File Upload
       FILE_UPLOAD_PROVIDER: ${FILE_UPLOAD_PROVIDER:-local}
       MAX_FILE_SIZE: 10485760
@@ -79,11 +80,11 @@ services:
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}
-      SMTP_USER: ${SMTP_USER}
-      SMTP_PASSWORD: ${SMTP_PASSWORD}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       EMAIL_FROM: ${EMAIL_FROM:-noreply@syncory.com}
       # Email - SendGrid
-      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       # Email Provider
       EMAIL_PROVIDER: ${EMAIL_PROVIDER:-nodemailer}
       # Frontend URL
@@ -101,7 +102,7 @@ services:
       - syncory-network
     command: npm run start:dev
 
-  # Frontend (Next.js)
+  # Frontend (vinext: Next.js API on Vite)
   frontend:
     build:
       context: ./frontend
@@ -110,7 +111,7 @@ services:
     container_name: syncory-frontend
     restart: unless-stopped
     ports:
-      - '3000:3000'
+      - '127.0.0.1:3000:3000'
     environment:
       NODE_ENV: development
       NEXT_PUBLIC_API_URL: http://localhost:3001
@@ -119,12 +120,11 @@ services:
     volumes:
       - ./frontend:/app
       - /app/node_modules
-      - /app/.next
     depends_on:
       - backend
     networks:
       - syncory-network
-    command: npm run dev
+    command: npm run dev -- --host 0.0.0.0
 
 volumes:
   mongodb_data:

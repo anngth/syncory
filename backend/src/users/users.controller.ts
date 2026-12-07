@@ -7,7 +7,9 @@ import {
   Param,
   Query,
   UseGuards,
+  NotFoundException,
 } from '@nestjs/common';
+import { Types } from 'mongoose';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { UsersService } from './users.service';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -27,33 +29,49 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'User profile retrieved' })
   async getProfile(@CurrentUser('userId') userId: string) {
     const user = await this.usersService.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
     return this.usersService.sanitizeUser(user);
   }
 
   @Get('search')
   @ApiOperation({ summary: 'Search users' })
   @ApiResponse({ status: 200, description: 'Users found' })
-  async searchUsers(@Query('q') query: string, @Query('limit') limit?: number) {
-    const users = await this.usersService.searchUsers(query, limit);
-    return Promise.all(users.map((user) => this.usersService.sanitizeUser(user)));
+  async searchUsers(
+    @Query('q') query: string,
+    @CurrentUser('userId') userId: string,
+    @Query('limit') limit?: number,
+  ) {
+    const [users, viewer] = await Promise.all([
+      this.usersService.searchUsers(query, limit),
+      this.usersService.findById(userId),
+    ]);
+    return users.map((user) => this.usersService.publicProfile(user, viewer));
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Get user by ID' })
   @ApiResponse({ status: 200, description: 'User found' })
   @ApiResponse({ status: 404, description: 'User not found' })
-  async getUserById(@Param('id') id: string) {
-    const user = await this.usersService.findById(id);
-    return this.usersService.sanitizeUser(user);
+  async getUserById(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    if (!Types.ObjectId.isValid(id)) {
+      throw new NotFoundException('User not found');
+    }
+    const [user, viewer] = await Promise.all([
+      this.usersService.findById(id),
+      this.usersService.findById(userId),
+    ]);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return this.usersService.publicProfile(user, viewer);
   }
 
   @Put('me')
   @ApiOperation({ summary: 'Update current user profile' })
   @ApiResponse({ status: 200, description: 'User profile updated' })
-  async updateProfile(
-    @CurrentUser('userId') userId: string,
-    @Body() updateUserDto: UpdateUserDto,
-  ) {
+  async updateProfile(@CurrentUser('userId') userId: string, @Body() updateUserDto: UpdateUserDto) {
     const user = await this.usersService.update(userId, updateUserDto);
     return this.usersService.sanitizeUser(user);
   }

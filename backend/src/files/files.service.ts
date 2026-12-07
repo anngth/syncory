@@ -1,7 +1,14 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  BadRequestException,
+  ForbiddenException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { FileUploadFactory } from './services/file-upload.factory';
 import { UploadResult } from './interfaces/file-upload.interface';
+import { RedisService } from '../common/services/redis.service';
 
 @Injectable()
 export class FilesService {
@@ -12,6 +19,7 @@ export class FilesService {
   constructor(
     private fileUploadFactory: FileUploadFactory,
     private configService: ConfigService,
+    private redisService: RedisService,
   ) {
     this.maxFileSize = this.configService.get<number>('MAX_FILE_SIZE', 10485760); // 10MB
     this.allowedMimeTypes = [
@@ -20,7 +28,7 @@ export class FilesService {
       'image/png',
       'image/gif',
       'image/webp',
-      'image/svg+xml',
+
       // Documents
       'application/pdf',
       'application/msword',
@@ -38,7 +46,7 @@ export class FilesService {
       // Code
       'text/javascript',
       'application/json',
-      'text/html',
+
       'text/css',
       // Video
       'video/mp4',
@@ -51,26 +59,51 @@ export class FilesService {
     ];
   }
 
-  async uploadFile(file: Express.Multer.File, folder?: string): Promise<UploadResult> {
-    // Validate file
+  async uploadFile(
+    file: Express.Multer.File,
+    folder?: string,
+    ownerId?: string,
+  ): Promise<UploadResult> {
     this.validateFile(file);
 
     const uploadService = this.fileUploadFactory.getUploadService();
     const result = await uploadService.upload(file, folder);
+
+    if (ownerId) {
+      const stored = await this.redisService.set(`file_owner:${result.fileId}`, ownerId);
+      if (!stored) {
+        try {
+          await uploadService.delete(result.fileId);
+        } catch (error) {
+          this.logger.error(`Failed to roll back upload ${result.fileId}`, error);
+        }
+        throw new InternalServerErrorException('Failed to record file owner');
+      }
+    }
 
     this.logger.log(`File uploaded: ${result.fileName} (${result.fileId})`);
 
     return result;
   }
 
-  async uploadFiles(files: Express.Multer.File[], folder?: string): Promise<UploadResult[]> {
-    const uploadPromises = files.map((file) => this.uploadFile(file, folder));
+  async uploadFiles(
+    files: Express.Multer.File[],
+    folder?: string,
+    ownerId?: string,
+  ): Promise<UploadResult[]> {
+    const uploadPromises = files.map((file) => this.uploadFile(file, folder, ownerId));
     return Promise.all(uploadPromises);
   }
 
-  async deleteFile(fileId: string): Promise<void> {
+  async deleteFile(fileId: string, ownerId: string): Promise<void> {
+    const storedOwner = await this.redisService.get(`file_owner:${fileId}`);
+    if (!storedOwner || storedOwner !== ownerId) {
+      throw new ForbiddenException('Not allowed to delete this file');
+    }
+
     const uploadService = this.fileUploadFactory.getUploadService();
     await uploadService.delete(fileId);
+    await this.redisService.del(`file_owner:${fileId}`);
 
     this.logger.log(`File deleted: ${fileId}`);
   }

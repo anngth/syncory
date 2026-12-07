@@ -1,7 +1,9 @@
 import { IsString, IsOptional } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { PaginationDto } from '../../common/dto/pagination.dto';
 
-export class SearchMessagesDto {
+// Extends PaginationDto: two @Query() DTOs under forbidNonWhitelisted reject each other's fields.
+export class SearchMessagesDto extends PaginationDto {
   @ApiProperty({ example: 'search query' })
   @IsString()
   query: string;

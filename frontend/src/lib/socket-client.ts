@@ -6,23 +6,28 @@ class SocketClient {
   private typingSocket: Socket | null = null;
 
   connect(token: string) {
+    // Login, register and the app shell all call connect(); keep one set of sockets.
+    if (this.chatSocket) return;
     const baseUrl = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
+    // Read the token on every (re)connect, so a refreshed access token is used after it expires.
+    const auth = (cb: (data: object) => void) =>
+      cb({ token: (typeof window !== 'undefined' && localStorage.getItem('accessToken')) || token });
 
     // Chat socket
     this.chatSocket = io(`${baseUrl}/chat`, {
-      auth: { token },
+      auth,
       transports: ['websocket', 'polling'],
     });
 
     // Presence socket
     this.presenceSocket = io(`${baseUrl}/presence`, {
-      auth: { token },
+      auth,
       transports: ['websocket', 'polling'],
     });
 
     // Typing socket
     this.typingSocket = io(`${baseUrl}/typing`, {
-      auth: { token },
+      auth,
       transports: ['websocket', 'polling'],
     });
 
@@ -69,6 +74,25 @@ class SocketClient {
     this.chatSocket?.disconnect();
     this.presenceSocket?.disconnect();
     this.typingSocket?.disconnect();
+    this.chatSocket = null;
+    this.presenceSocket = null;
+    this.typingSocket = null;
+  }
+
+  isChatConnected(): boolean {
+    return !!this.chatSocket?.connected;
+  }
+
+  /** Subscribe to a chat event; returns an unsubscribe function for that one handler. */
+  onChat(event: string, callback: (data: any) => void): () => void {
+    this.chatSocket?.on(event, callback);
+    return () => this.chatSocket?.off(event, callback);
+  }
+
+  /** Subscribe to a typing event; returns an unsubscribe function for that one handler. */
+  onTyping(event: string, callback: (data: any) => void): () => void {
+    this.typingSocket?.on(event, callback);
+    return () => this.typingSocket?.off(event, callback);
   }
 
   // Chat methods

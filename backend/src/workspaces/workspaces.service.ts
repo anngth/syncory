@@ -1,4 +1,10 @@
-import { Injectable, Logger, NotFoundException, ForbiddenException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  ForbiddenException,
+  ConflictException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Workspace, WorkspaceMemberRole } from './schemas/workspace.schema';
@@ -7,6 +13,7 @@ import { UpdateWorkspaceDto } from './dto/update-workspace.dto';
 import { AddMemberDto } from './dto/add-member.dto';
 import { CacheService } from '../common/services/cache.service';
 import { UsersService } from '../users/users.service';
+import { refId } from '../common/utils/ref-id.util';
 
 @Injectable()
 export class WorkspacesService {
@@ -41,7 +48,8 @@ export class WorkspacesService {
     await this.usersService.addWorkspace(userId, workspace._id.toString());
 
     // Cache workspace
-    await this.cacheWorkspace(workspace);
+    await this.invalidateWorkspaceCache(workspace._id.toString());
+    await this.invalidateUserWorkspacesCache(userId);
 
     this.logger.log(`Workspace created: ${workspace.name} by user ${userId}`);
     return workspace;
@@ -53,8 +61,11 @@ export class WorkspacesService {
     const cached = await this.cacheService.get<Workspace>(cacheKey);
     if (cached) return cached;
 
-    const workspace = await this.workspaceModel.findById(id).populate('members.userId', '-password').exec();
-    
+    const workspace = await this.workspaceModel
+      .findById(id)
+      .populate('members.userId', '-password')
+      .exec();
+
     if (!workspace) {
       throw new NotFoundException('Workspace not found');
     }
@@ -64,8 +75,11 @@ export class WorkspacesService {
   }
 
   async findBySlug(slug: string): Promise<Workspace> {
-    const workspace = await this.workspaceModel.findOne({ slug }).populate('members.userId', '-password').exec();
-    
+    const workspace = await this.workspaceModel
+      .findOne({ slug })
+      .populate('members.userId', '-password')
+      .exec();
+
     if (!workspace) {
       throw new NotFoundException('Workspace not found');
     }
@@ -95,7 +109,11 @@ export class WorkspacesService {
     return workspaces;
   }
 
-  async update(id: string, updateWorkspaceDto: UpdateWorkspaceDto, userId: string): Promise<Workspace> {
+  async update(
+    id: string,
+    updateWorkspaceDto: UpdateWorkspaceDto,
+    userId: string,
+  ): Promise<Workspace> {
     const workspace = await this.findById(id);
 
     // Check permissions
@@ -103,15 +121,19 @@ export class WorkspacesService {
       throw new ForbiddenException('Only workspace owners and admins can update workspace');
     }
 
-    // Update slug if name changed
-    if (updateWorkspaceDto.name && updateWorkspaceDto.name !== workspace.name) {
-      updateWorkspaceDto['slug'] = await this.generateUniqueSlug(updateWorkspaceDto.name);
+    const update: UpdateWorkspaceDto & { slug?: string } = { ...updateWorkspaceDto };
+    if (update.name && update.name !== workspace.name) {
+      update.slug = await this.generateUniqueSlug(update.name);
     }
 
     const updatedWorkspace = await this.workspaceModel
-      .findByIdAndUpdate(id, { $set: updateWorkspaceDto }, { new: true })
+      .findByIdAndUpdate(id, { $set: update }, { new: true })
       .populate('members.userId', '-password')
       .exec();
+
+    if (!updatedWorkspace) {
+      throw new NotFoundException('Workspace not found');
+    }
 
     // Update cache
     await this.cacheWorkspace(updatedWorkspace);
@@ -121,8 +143,12 @@ export class WorkspacesService {
     return updatedWorkspace;
   }
 
-  async addMember(workspaceId: string, addMemberDto: AddMemberDto, requestUserId: string): Promise<Workspace> {
-    const workspace = await this.findById(workspaceId);
+  async addMember(
+    workspaceId: string,
+    addMemberDto: AddMemberDto,
+    requestUserId: string,
+  ): Promise<Workspace> {
+    const workspace = await this.findDocumentById(workspaceId);
 
     // Check permissions
     if (!this.isOwnerOrAdmin(workspace, requestUserId)) {
@@ -130,9 +156,7 @@ export class WorkspacesService {
     }
 
     // Check if user already a member
-    const isMember = workspace.members.some(
-      (m) => m.userId.toString() === addMemberDto.userId,
-    );
+    const isMember = workspace.members.some((m) => refId(m.userId) === addMemberDto.userId);
 
     if (isMember) {
       throw new ConflictException('User is already a member');
@@ -151,18 +175,22 @@ export class WorkspacesService {
     await this.usersService.addWorkspace(addMemberDto.userId, workspaceId);
 
     // Update cache
-    await this.cacheWorkspace(workspace);
+    await this.invalidateWorkspaceCache(workspace._id.toString());
     await this.invalidateUserWorkspacesCache(addMemberDto.userId);
 
     this.logger.log(`Member added to workspace ${workspaceId}: ${addMemberDto.userId}`);
     return workspace;
   }
 
-  async removeMember(workspaceId: string, userId: string, requestUserId: string): Promise<Workspace> {
-    const workspace = await this.findById(workspaceId);
+  async removeMember(
+    workspaceId: string,
+    userId: string,
+    requestUserId: string,
+  ): Promise<Workspace> {
+    const workspace = await this.findDocumentById(workspaceId);
 
     // Check if user is owner
-    if (workspace.ownerId.toString() === userId) {
+    if (refId(workspace.ownerId) === userId) {
       throw new ForbiddenException('Cannot remove workspace owner');
     }
 
@@ -172,9 +200,7 @@ export class WorkspacesService {
     }
 
     // Remove member
-    workspace.members = workspace.members.filter(
-      (m) => m.userId.toString() !== userId,
-    );
+    workspace.members = workspace.members.filter((m) => refId(m.userId) !== userId);
 
     await workspace.save();
 
@@ -182,7 +208,7 @@ export class WorkspacesService {
     await this.usersService.removeWorkspace(userId, workspaceId);
 
     // Update cache
-    await this.cacheWorkspace(workspace);
+    await this.invalidateWorkspaceCache(workspace._id.toString());
     await this.invalidateUserWorkspacesCache(userId);
 
     this.logger.log(`Member removed from workspace ${workspaceId}: ${userId}`);
@@ -195,14 +221,14 @@ export class WorkspacesService {
     role: WorkspaceMemberRole,
     requestUserId: string,
   ): Promise<Workspace> {
-    const workspace = await this.findById(workspaceId);
+    const workspace = await this.findDocumentById(workspaceId);
 
     // Only owner can change roles
-    if (workspace.ownerId.toString() !== requestUserId) {
+    if (refId(workspace.ownerId) !== requestUserId) {
       throw new ForbiddenException('Only workspace owner can change member roles');
     }
 
-    const member = workspace.members.find((m) => m.userId.toString() === userId);
+    const member = workspace.members.find((m) => refId(m.userId) === userId);
     if (!member) {
       throw new NotFoundException('Member not found');
     }
@@ -210,7 +236,7 @@ export class WorkspacesService {
     member.role = role;
     await workspace.save();
 
-    await this.cacheWorkspace(workspace);
+    await this.invalidateWorkspaceCache(workspace._id.toString());
 
     this.logger.log(`Member role updated in workspace ${workspaceId}: ${userId} -> ${role}`);
     return workspace;
@@ -220,7 +246,7 @@ export class WorkspacesService {
     const workspace = await this.findById(id);
 
     // Only owner can delete
-    if (workspace.ownerId.toString() !== userId) {
+    if (refId(workspace.ownerId) !== userId) {
       throw new ForbiddenException('Only workspace owner can delete workspace');
     }
 
@@ -228,8 +254,8 @@ export class WorkspacesService {
 
     // Remove from all members' workspaces
     for (const member of workspace.members) {
-      await this.usersService.removeWorkspace(member.userId.toString(), id);
-      await this.invalidateUserWorkspacesCache(member.userId.toString());
+      await this.usersService.removeWorkspace(refId(member.userId), id);
+      await this.invalidateUserWorkspacesCache(refId(member.userId));
     }
 
     // Clear cache
@@ -239,8 +265,18 @@ export class WorkspacesService {
   }
 
   // Helper methods
+
+  /** Uncached, unpopulated document, safe to mutate and save(). */
+  private async findDocumentById(id: string) {
+    const workspace = await this.workspaceModel.findById(id).exec();
+    if (!workspace) {
+      throw new NotFoundException('Workspace not found');
+    }
+    return workspace;
+  }
+
   private async generateUniqueSlug(name: string): Promise<string> {
-    let slug = name
+    const slug = name
       .toLowerCase()
       .trim()
       .replace(/[^\w\s-]/g, '')
@@ -259,9 +295,9 @@ export class WorkspacesService {
   }
 
   private isOwnerOrAdmin(workspace: Workspace, userId: string): boolean {
-    if (workspace.ownerId.toString() === userId) return true;
+    if (refId(workspace.ownerId) === userId) return true;
 
-    const member = workspace.members.find((m) => m.userId.toString() === userId);
+    const member = workspace.members.find((m) => refId(m.userId) === userId);
     return member?.role === WorkspaceMemberRole.ADMIN;
   }
 
@@ -270,11 +306,22 @@ export class WorkspacesService {
     await this.cacheService.set(cacheKey, workspace, 3600); // 1 hour
   }
 
+  /** Drop the cached copy after a save: the saved doc is unpopulated, and readers expect member details. */
+  private async invalidateWorkspaceCache(workspaceId: string): Promise<void> {
+    await this.cacheService.delete(this.cacheService.getWorkspaceKey(workspaceId));
+  }
+
   private async invalidateUserWorkspacesCache(userId: string): Promise<void> {
     await this.cacheService.delete(this.cacheService.getUserWorkspacesKey(userId));
   }
 
+  assertMember(workspace: Workspace, userId: string): void {
+    if (!this.isMember(workspace, userId)) {
+      throw new ForbiddenException('Not a member of this workspace');
+    }
+  }
+
   isMember(workspace: Workspace, userId: string): boolean {
-    return workspace.members.some((m) => m.userId.toString() === userId);
+    return workspace.members.some((m) => refId(m.userId) === userId);
   }
 }

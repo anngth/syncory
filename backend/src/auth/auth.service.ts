@@ -1,12 +1,15 @@
 import { Injectable, UnauthorizedException, ConflictException, Logger } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
+import { randomUUID } from 'crypto';
 import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
-import { JwtPayload, JwtRefreshPayload } from '../common/interfaces/jwt-payload.interface';
+import { JwtPayload } from '../common/interfaces/jwt-payload.interface';
 import { RedisService } from '../common/services/redis.service';
+import { hashRefreshToken, refreshTokensMatch } from './refresh-token.util';
+import { isAccessTokenRevoked, revokeAccessTokens } from './token-revocation';
 
 @Injectable()
 export class AuthService {
@@ -23,15 +26,15 @@ export class AuthService {
     const { email, password, username, fullName } = registerDto;
 
     // Check if user exists
-    const existingUser = await this.usersService.findByEmail(email);
-    if (existingUser) {
-      throw new ConflictException('User with this email already exists');
-    }
-
-    // Check if username is taken
-    const existingUsername = await this.usersService.findByUsername(username);
-    if (existingUsername) {
-      throw new ConflictException('Username is already taken');
+    // One message for both cases, so the answer does not say which emails have accounts.
+    // (Signup can never fully hide this without email verification; the auth routes are also
+    // rate limited per IP, see auth.controller.ts.)
+    const [existingUser, existingUsername] = await Promise.all([
+      this.usersService.findByEmail(email),
+      this.usersService.findByUsername(username),
+    ]);
+    if (existingUser || existingUsername) {
+      throw new ConflictException('Email or username is already in use');
     }
 
     // Hash password
@@ -99,7 +102,8 @@ export class AuthService {
 
   async validateUser(email: string, password: string): Promise<any> {
     const user = await this.usersService.findByEmail(email);
-    if (!user) {
+    // Deactivated accounts cannot sign in; same answer as a wrong password.
+    if (!user || user.isActive === false) {
       return null;
     }
 
@@ -112,29 +116,78 @@ export class AuthService {
   }
 
   async refreshTokens(userId: string, refreshToken: string) {
-    // Verify refresh token exists in Redis
-    const storedToken = await this.redisService.get(`refresh_token:${userId}`);
-    if (!storedToken || storedToken !== refreshToken) {
+    let payload: JwtPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<JwtPayload>(refreshToken, {
+        secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
+      });
+    } catch {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    const user = await this.usersService.findById(userId);
-    if (!user) {
-      throw new UnauthorizedException('User not found');
+    const sessionId = (payload as JwtPayload & { jti?: string }).jti;
+    if (payload.sub !== userId || !sessionId) {
+      throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // Generate new tokens
-    const tokens = await this.generateTokens(userId, user.email);
+    // One key per session, so signing in on another device does not end this one.
+    const tokenKey = this.refreshTokenKey(userId, sessionId);
+    const lockKey = `lock:${tokenKey}`;
 
-    // Store new refresh token
-    await this.storeRefreshToken(userId, tokens.refreshToken);
+    // Try to acquire lock with expiry
+    const lockAcquired = await this.redisService.set(lockKey, '1', 5, 'NX'); // 5 seconds lock with NX flag
 
-    return tokens;
+    if (!lockAcquired) {
+      throw new UnauthorizedException('Another refresh is in progress');
+    }
+
+    try {
+      const storedHash = await this.redisService.get(tokenKey);
+      if (!storedHash || !refreshTokensMatch(storedHash, refreshToken)) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
+
+      const user = await this.usersService.findById(userId);
+      if (!user || user.isActive === false) {
+        throw new UnauthorizedException('User not found');
+      }
+
+      // Generate new tokens
+      const tokens = await this.generateTokens(userId, user.email);
+
+      // Rotate: the new token replaces this session's old one
+      await this.storeRefreshToken(userId, tokens.refreshToken);
+      await this.redisService.del(tokenKey);
+
+      return tokens;
+    } finally {
+      // Always release the lock
+      await this.redisService.del(lockKey);
+    }
   }
 
   async logout(userId: string) {
-    // Remove refresh token from Redis
+    // Refuse access tokens already handed out, for as long as they would have stayed valid
+    await revokeAccessTokens(
+      this.redisService,
+      userId,
+      this.parseDurationToSeconds(this.configService.get<string>('JWT_EXPIRATION', '15m')),
+    );
+    // Revoke every session of this user (and the pre-session single key, if any)
     await this.redisService.del(`refresh_token:${userId}`);
+    const client = this.redisService.getClient();
+    let cursor = '0';
+    do {
+      const [next, keys] = await client.scan(
+        cursor,
+        'MATCH',
+        `refresh_token:${userId}:*`,
+        'COUNT',
+        100,
+      );
+      cursor = next;
+      if (keys.length) await client.del(...keys);
+    } while (cursor !== '0');
     this.logger.log(`User logged out: ${userId}`);
   }
 
@@ -142,13 +195,25 @@ export class AuthService {
     const payload: JwtPayload = { sub: userId, email };
 
     const [accessToken, refreshToken] = await Promise.all([
-      this.jwtService.signAsync(payload, {
-        secret: this.configService.get<string>('JWT_SECRET'),
-        expiresIn: this.configService.get<string>('JWT_EXPIRATION', '15m'),
-      }),
+      // ims = issued-at in ms, used by logout revocation (see token-revocation.ts)
+      this.jwtService.signAsync(
+        { ...payload, ims: Date.now() },
+        {
+          secret: this.configService.get<string>('JWT_SECRET'),
+          expiresIn: this.configService.get<string>(
+            'JWT_EXPIRATION',
+            '15m',
+          ) as JwtSignOptions['expiresIn'],
+        },
+      ),
       this.jwtService.signAsync(payload, {
         secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
-        expiresIn: this.configService.get<string>('JWT_REFRESH_EXPIRATION', '7d'),
+        expiresIn: this.configService.get<string>(
+          'JWT_REFRESH_EXPIRATION',
+          '7d',
+        ) as JwtSignOptions['expiresIn'],
+        // Unique id so two tokens issued in the same second differ; otherwise rotation is a no-op.
+        jwtid: randomUUID(),
       }),
     ]);
 
@@ -161,7 +226,16 @@ export class AuthService {
   private async storeRefreshToken(userId: string, refreshToken: string) {
     const expiresIn = this.configService.get<string>('JWT_REFRESH_EXPIRATION', '7d');
     const ttlSeconds = this.parseDurationToSeconds(expiresIn);
-    await this.redisService.set(`refresh_token:${userId}`, refreshToken, ttlSeconds);
+    const { jti } = this.jwtService.decode(refreshToken) as { jti: string };
+    await this.redisService.set(
+      this.refreshTokenKey(userId, jti),
+      hashRefreshToken(refreshToken),
+      ttlSeconds,
+    );
+  }
+
+  private refreshTokenKey(userId: string, sessionId: string): string {
+    return `refresh_token:${userId}:${sessionId}`;
   }
 
   private parseDurationToSeconds(duration: string): number {
@@ -183,8 +257,16 @@ export class AuthService {
   }
 
   async validateJwtPayload(payload: JwtPayload) {
+    if (
+      await isAccessTokenRevoked(
+        this.redisService,
+        payload as JwtPayload & { iat?: number; ims?: number },
+      )
+    ) {
+      throw new UnauthorizedException('Token revoked');
+    }
     const user = await this.usersService.findById(payload.sub);
-    if (!user) {
+    if (!user || user.isActive === false) {
       throw new UnauthorizedException('User not found');
     }
     return {

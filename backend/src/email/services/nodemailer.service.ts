@@ -1,12 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as nodemailer from 'nodemailer';
+import nodemailer, { Transporter } from 'nodemailer';
 import { IEmailService, EmailOptions } from '../interfaces/email.interface';
 
 @Injectable()
 export class NodemailerService implements IEmailService {
   private readonly logger = new Logger(NodemailerService.name);
-  private transporter: nodemailer.Transporter;
+  private transporter: Transporter;
   private readonly fromEmail: string;
   private readonly frontendUrl: string;
 

@@ -10,8 +10,11 @@ import {
 import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { isAccessTokenRevoked } from '../auth/token-revocation';
+import { ChannelsService } from '../channels/channels.service';
 import { UsersService } from '../users/users.service';
 import { CacheService } from '../common/services/cache.service';
+import { RedisService } from '../common/services/redis.service';
 import { UserStatus } from '../users/schemas/user.schema';
 
 @WebSocketGateway({
@@ -28,15 +31,18 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
   private readonly logger = new Logger(PresenceGateway.name);
 
   constructor(
+    private channelsService: ChannelsService,
     private usersService: UsersService,
     private cacheService: CacheService,
+    private redisService: RedisService,
     private jwtService: JwtService,
   ) {}
 
   async handleConnection(client: Socket) {
     try {
-      const token = client.handshake.auth.token || client.handshake.headers.authorization?.split(' ')[1];
-      
+      const token =
+        client.handshake.auth.token || client.handshake.headers.authorization?.split(' ')[1];
+
       if (!token) {
         this.logger.warn('Presence connection rejected: No token provided');
         client.disconnect();
@@ -44,6 +50,9 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
       }
 
       const payload = this.jwtService.verify(token);
+      if (await isAccessTokenRevoked(this.redisService, payload)) {
+        throw new Error('Token revoked');
+      }
       const userId = payload.sub;
 
       client.data.userId = userId;
@@ -61,11 +70,11 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
 
   async handleDisconnect(client: Socket) {
     const userId = client.data.userId;
-    
+
     if (userId) {
       // Check if user has other active connections
       const sockets = await this.server.in(`user:${userId}`).fetchSockets();
-      
+
       if (sockets.length === 0) {
         // No more connections, set user offline
         await this.setUserPresence(userId, UserStatus.OFFLINE);
@@ -80,18 +89,23 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { workspaceId: string },
   ) {
-    const { workspaceId } = data;
+    const { workspaceId } = data ?? ({} as { workspaceId: string });
     const userId = client.data.userId;
+
+    // Only members may see who is online, or be announced as online, in a workspace.
+    try {
+      await this.channelsService.assertWorkspaceMember(workspaceId, userId);
+    } catch {
+      client.emit('error', { message: 'Not a member of this workspace' });
+      return;
+    }
 
     // Join workspace room
     await client.join(`workspace:${workspaceId}`);
     await client.join(`user:${userId}`);
 
     // Set user online in this workspace
-    await this.cacheService.getClient().sadd(
-      this.cacheService.getOnlineUsersKey(workspaceId),
-      userId,
-    );
+    await this.redisService.setAdd(this.cacheService.getOnlineUsersKey(workspaceId), userId);
 
     this.logger.log(`User ${userId} joined workspace ${workspaceId} presence`);
 
@@ -103,7 +117,7 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
     });
 
     // Send current online users to the joining user
-    const onlineUsers = await this.cacheService.getClient().smembers(
+    const onlineUsers = await this.redisService.setMembers(
       this.cacheService.getOnlineUsersKey(workspaceId),
     );
 
@@ -115,16 +129,14 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { workspaceId: string },
   ) {
-    const { workspaceId } = data;
+    const { workspaceId } = data ?? ({} as { workspaceId: string });
     const userId = client.data.userId;
+    if (!this.inWorkspace(client, workspaceId)) return;
 
     await client.leave(`workspace:${workspaceId}`);
 
     // Remove from online users
-    await this.cacheService.getClient().srem(
-      this.cacheService.getOnlineUsersKey(workspaceId),
-      userId,
-    );
+    await this.redisService.setRemove(this.cacheService.getOnlineUsersKey(workspaceId), userId);
 
     this.logger.log(`User ${userId} left workspace ${workspaceId} presence`);
 
@@ -142,6 +154,10 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
     @MessageBody() data: { status: UserStatus; statusMessage?: string; workspaceId: string },
   ) {
     const userId = client.data.userId;
+    if (!Object.values(UserStatus).includes(data?.status)) {
+      client.emit('error', { message: 'Invalid status' });
+      return;
+    }
 
     try {
       // Update user status in database
@@ -155,7 +171,8 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       this.logger.log(`User ${userId} status updated to ${data.status}`);
 
-      // Broadcast status change to workspace
+      // Broadcast status change to workspace (only one this socket joined as a member)
+      if (!this.inWorkspace(client, data.workspaceId)) return;
       this.server.to(`workspace:${data.workspaceId}`).emit('statusChanged', {
         userId,
         status: data.status,
@@ -173,8 +190,12 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { workspaceId: string },
   ) {
+    if (!this.inWorkspace(client, data?.workspaceId)) {
+      client.emit('error', { message: 'Not a member of this workspace' });
+      return;
+    }
     try {
-      const onlineUsers = await this.cacheService.getClient().smembers(
+      const onlineUsers = await this.redisService.setMembers(
         this.cacheService.getOnlineUsersKey(data.workspaceId),
       );
 
@@ -186,6 +207,12 @@ export class PresenceGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   // Helper methods
+
+  /** Set by joinWorkspace, which checks membership. */
+  private inWorkspace(client: Socket, workspaceId: string): boolean {
+    return typeof workspaceId === 'string' && client.rooms.has(`workspace:${workspaceId}`);
+  }
+
   private async setUserPresence(userId: string, status: UserStatus): Promise<void> {
     const presenceKey = this.cacheService.getUserPresenceKey(userId);
     await this.cacheService.set(presenceKey, { status, timestamp: new Date() }, 300); // 5 min TTL

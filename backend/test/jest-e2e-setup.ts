@@ -1,0 +1,3 @@
+process.env.THROTTLE_SHORT_LIMIT = '100000';
+process.env.THROTTLE_MEDIUM_LIMIT = '100000';
+process.env.THROTTLE_LONG_LIMIT = '100000';

@@ -1,13 +1,4 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { WorkspacesService } from './workspaces.service';
 import { CreateWorkspaceDto } from './dto/create-workspace.dto';
@@ -45,16 +36,20 @@ export class WorkspacesController {
   @ApiOperation({ summary: 'Get workspace by ID' })
   @ApiResponse({ status: 200, description: 'Workspace found' })
   @ApiResponse({ status: 404, description: 'Workspace not found' })
-  async getById(@Param('id') id: string) {
-    return this.workspacesService.findById(id);
+  async getById(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    const workspace = await this.workspacesService.findById(id);
+    this.workspacesService.assertMember(workspace, userId);
+    return workspace;
   }
 
   @Get('slug/:slug')
   @ApiOperation({ summary: 'Get workspace by slug' })
   @ApiResponse({ status: 200, description: 'Workspace found' })
   @ApiResponse({ status: 404, description: 'Workspace not found' })
-  async getBySlug(@Param('slug') slug: string) {
-    return this.workspacesService.findBySlug(slug);
+  async getBySlug(@Param('slug') slug: string, @CurrentUser('userId') userId: string) {
+    const workspace = await this.workspacesService.findBySlug(slug);
+    this.workspacesService.assertMember(workspace, userId);
+    return workspace;
   }
 
   @Put(':id')

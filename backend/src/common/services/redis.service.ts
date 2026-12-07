@@ -14,9 +14,15 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       host: this.configService.get<string>('REDIS_HOST'),
       port: this.configService.get<number>('REDIS_PORT'),
       password: this.configService.get<string>('REDIS_PASSWORD'),
+      maxRetriesPerRequest: 3,
+      enableReadyCheck: true,
       retryStrategy: (times) => {
         const delay = Math.min(times * 50, 2000);
         return delay;
+      },
+      reconnectOnError: (err) => {
+        this.logger.error('Redis reconnect on error:', err.message);
+        return true;
       },
     });
 
@@ -41,11 +47,29 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return await this.client.get(key);
   }
 
-  async set(key: string, value: string, ttl?: number): Promise<void> {
-    if (ttl) {
-      await this.client.setex(key, ttl, value);
-    } else {
-      await this.client.set(key, value);
+  async set(key: string, value: string, ttl?: number, flag?: 'NX' | 'XX'): Promise<boolean> {
+    try {
+      if (flag === 'NX') {
+        const result = ttl
+          ? await this.client.set(key, value, 'EX', ttl, 'NX')
+          : await this.client.set(key, value, 'NX');
+        return result === 'OK';
+      } else if (flag === 'XX') {
+        const result = ttl
+          ? await this.client.set(key, value, 'EX', ttl, 'XX')
+          : await this.client.set(key, value, 'XX');
+        return result === 'OK';
+      } else {
+        if (ttl) {
+          await this.client.setex(key, ttl, value);
+        } else {
+          await this.client.set(key, value);
+        }
+        return true;
+      }
+    } catch (error) {
+      this.logger.error(`Redis SET error for key ${key}:`, error);
+      return false;
     }
   }
 

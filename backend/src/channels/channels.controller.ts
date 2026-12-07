@@ -1,19 +1,9 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { ChannelsService } from './channels.service';
 import { CreateChannelDto } from './dto/create-channel.dto';
 import { UpdateChannelDto } from './dto/update-channel.dto';
-import { AddMemberDto } from './dto/add-member.dto';
+import { AddChannelMemberDto } from './dto/add-member.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 
@@ -27,10 +17,7 @@ export class ChannelsController {
   @Post()
   @ApiOperation({ summary: 'Create a new channel' })
   @ApiResponse({ status: 201, description: 'Channel created' })
-  async create(
-    @Body() createChannelDto: CreateChannelDto,
-    @CurrentUser('userId') userId: string,
-  ) {
+  async create(@Body() createChannelDto: CreateChannelDto, @CurrentUser('userId') userId: string) {
     return this.channelsService.create(createChannelDto, userId);
   }
 
@@ -69,8 +56,10 @@ export class ChannelsController {
   @ApiOperation({ summary: 'Get channel by ID' })
   @ApiResponse({ status: 200, description: 'Channel found' })
   @ApiResponse({ status: 404, description: 'Channel not found' })
-  async getById(@Param('id') id: string) {
-    return this.channelsService.findById(id);
+  async getById(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    const channel = await this.channelsService.findById(id);
+    await this.channelsService.assertCanRead(channel, userId);
+    return channel;
   }
 
   @Put(':id')
@@ -90,7 +79,7 @@ export class ChannelsController {
   @ApiResponse({ status: 200, description: 'Member added' })
   async addMember(
     @Param('id') id: string,
-    @Body() addMemberDto: AddMemberDto,
+    @Body() addMemberDto: AddChannelMemberDto,
     @CurrentUser('userId') userId: string,
   ) {
     return this.channelsService.addMember(id, addMemberDto.userId, userId);

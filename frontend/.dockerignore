@@ -1,0 +1,8 @@
+node_modules
+.output
+dist
+.next
+.vinext
+.cloudflare
+next-env.d.ts
+.env*.local

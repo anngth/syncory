@@ -1,4 +1,5 @@
 import { Controller, Post, Body, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -7,7 +8,10 @@ import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { JwtRefreshGuard } from './guards/jwt-refresh.guard';
+
+// Sign-up and sign-in are the guessable routes (passwords, which emails exist): keep them
+// tighter than the rest of the API. 15-minute window per IP, configurable for tests.
+const AUTH_LIMIT = { long: { ttl: 900000, limit: Number(process.env.THROTTLE_AUTH_LIMIT ?? 20) } };
 
 @ApiTags('Authentication')
 @Controller('auth')
@@ -16,6 +20,7 @@ export class AuthController {
 
   @Public()
   @Post('register')
+  @Throttle(AUTH_LIMIT)
   @ApiOperation({ summary: 'Register a new user' })
   @ApiResponse({ status: 201, description: 'User successfully registered' })
   @ApiResponse({ status: 409, description: 'User already exists' })
@@ -25,6 +30,7 @@ export class AuthController {
 
   @Public()
   @Post('login')
+  @Throttle(AUTH_LIMIT)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Login user' })
   @ApiResponse({ status: 200, description: 'User successfully logged in' })
@@ -40,10 +46,7 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Token successfully refreshed' })
   @ApiResponse({ status: 401, description: 'Invalid refresh token' })
   async refresh(@Body() refreshTokenDto: RefreshTokenDto) {
-    return this.authService.refreshTokens(
-      refreshTokenDto.userId,
-      refreshTokenDto.refreshToken,
-    );
+    return this.authService.refreshTokens(refreshTokenDto.userId, refreshTokenDto.refreshToken);
   }
 
   @Post('logout')

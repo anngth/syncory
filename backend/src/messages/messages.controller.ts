@@ -1,14 +1,4 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Put,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { MessagesService } from './messages.service';
 import { CreateMessageDto } from './dto/create-message.dto';
@@ -29,10 +19,7 @@ export class MessagesController {
   @Post()
   @ApiOperation({ summary: 'Create a new message' })
   @ApiResponse({ status: 201, description: 'Message created' })
-  async create(
-    @Body() createMessageDto: CreateMessageDto,
-    @CurrentUser('userId') userId: string,
-  ) {
+  async create(@Body() createMessageDto: CreateMessageDto, @CurrentUser('userId') userId: string) {
     return this.messagesService.create(createMessageDto, userId);
   }
 
@@ -42,15 +29,19 @@ export class MessagesController {
   async getChannelMessages(
     @Param('channelId') channelId: string,
     @Query() paginationDto: PaginationDto,
+    @CurrentUser('userId') userId: string,
   ) {
-    return this.messagesService.findChannelMessages(channelId, paginationDto);
+    return this.messagesService.findChannelMessages(channelId, paginationDto, userId);
   }
 
   @Get('channel/:channelId/pinned')
   @ApiOperation({ summary: 'Get pinned messages in channel' })
   @ApiResponse({ status: 200, description: 'Pinned messages retrieved' })
-  async getPinnedMessages(@Param('channelId') channelId: string) {
-    return this.messagesService.getPinnedMessages(channelId);
+  async getPinnedMessages(
+    @Param('channelId') channelId: string,
+    @CurrentUser('userId') userId: string,
+  ) {
+    return this.messagesService.getPinnedMessages(channelId, userId);
   }
 
   @Get('thread/:parentId')
@@ -59,8 +50,9 @@ export class MessagesController {
   async getThreadReplies(
     @Param('parentId') parentId: string,
     @Query() paginationDto: PaginationDto,
+    @CurrentUser('userId') userId: string,
   ) {
-    return this.messagesService.findThreadReplies(parentId, paginationDto);
+    return this.messagesService.findThreadReplies(parentId, paginationDto, userId);
   }
 
   @Get('search/:workspaceId')
@@ -69,17 +61,19 @@ export class MessagesController {
   async searchMessages(
     @Param('workspaceId') workspaceId: string,
     @Query() searchDto: SearchMessagesDto,
-    @Query() paginationDto: PaginationDto,
+    @CurrentUser('userId') userId: string,
   ) {
-    return this.messagesService.searchMessages(workspaceId, searchDto, paginationDto);
+    return this.messagesService.searchMessages(workspaceId, searchDto, userId);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Get message by ID' })
   @ApiResponse({ status: 200, description: 'Message found' })
   @ApiResponse({ status: 404, description: 'Message not found' })
-  async getById(@Param('id') id: string) {
-    return this.messagesService.findById(id);
+  async getById(@Param('id') id: string, @CurrentUser('userId') userId: string) {
+    const message = await this.messagesService.findById(id);
+    await this.messagesService.assertMessageReadable(message, userId);
+    return message;
   }
 
   @Put(':id')

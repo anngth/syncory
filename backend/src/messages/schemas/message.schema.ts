@@ -96,6 +96,7 @@ export const MessageSchema = SchemaFactory.createForClass(Message);
 
 // Indexes
 MessageSchema.index({ channelId: 1, createdAt: -1 });
+MessageSchema.index({ channelId: 1, isDeleted: 1, parentId: 1, createdAt: -1 });
 MessageSchema.index({ workspaceId: 1 });
 MessageSchema.index({ senderId: 1 });
 MessageSchema.index({ parentId: 1 });

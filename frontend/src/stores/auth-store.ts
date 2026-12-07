@@ -2,6 +2,13 @@ import { create } from 'zustand';
 import { apiClient } from '@/lib/api-client';
 import { socketClient } from '@/lib/socket-client';
 
+function formatAuthError(error: { response?: { data?: { message?: unknown } } }, fallback: string): string {
+  const message = error.response?.data?.message;
+  if (Array.isArray(message)) return message.join(' ');
+  if (typeof message === 'string' && message) return message;
+  return fallback;
+}
+
 interface User {
   id: string;
   email: string;
@@ -24,7 +31,7 @@ interface AuthState {
   clearError: () => void;
 }
 
-export const useAuthStore = create<AuthState>((set, get) => ({
+export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   isAuthenticated: false,
   isLoading: false,
@@ -48,7 +55,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
     } catch (error: any) {
       set({
-        error: error.response?.data?.message || 'Login failed',
+        error: formatAuthError(error, 'Login failed'),
         isLoading: false,
       });
       throw error;
@@ -73,7 +80,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
     } catch (error: any) {
       set({
-        error: error.response?.data?.message || 'Registration failed',
+        error: formatAuthError(error, 'Registration failed'),
         isLoading: false,
       });
       throw error;

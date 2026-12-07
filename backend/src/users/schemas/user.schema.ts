@@ -13,7 +13,7 @@ export class User extends Document {
   @Prop({ required: true, unique: true, lowercase: true, trim: true })
   email: string;
 
-  @Prop({ required: true })
+  @Prop({ required: true, select: false }) // Hide password by default in queries
   password: string;
 
   @Prop({ required: true, unique: true, trim: true })
@@ -52,10 +52,10 @@ export class User extends Document {
   @Prop({ default: false })
   isEmailVerified: boolean;
 
-  @Prop({ default: null })
+  @Prop({ default: null, select: false }) // Hide sensitive token
   emailVerificationToken: string;
 
-  @Prop({ default: null })
+  @Prop({ default: null, select: false }) // Hide sensitive token
   passwordResetToken: string;
 
   @Prop({ default: null })
@@ -76,7 +76,6 @@ export class User extends Document {
 export const UserSchema = SchemaFactory.createForClass(User);
 
 // Indexes
-UserSchema.index({ email: 1 });
-UserSchema.index({ username: 1 });
+// email and username are indexed by `unique: true` on the props
 UserSchema.index({ workspaces: 1 });
 UserSchema.index({ createdAt: -1 });

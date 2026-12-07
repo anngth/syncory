@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as sgMail from '@sendgrid/mail';
+import sgMail from '@sendgrid/mail';
 import { IEmailService, EmailOptions } from '../interfaces/email.interface';
 
 @Injectable()
@@ -26,7 +26,7 @@ export class SendGridService implements IEmailService {
         to: options.to,
         subject: options.subject,
         html: options.html,
-        text: options.text,
+        text: options.text ?? '',
       });
 
       this.logger.log(`Email sent via SendGrid to ${options.to}: ${options.subject}`);

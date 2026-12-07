@@ -8,8 +8,12 @@ coverage/
 *.lcov
 .nyc_output
 
-# Next.js
+# Frontend build output (vinext / Nitro / Cloudflare)
 .next/
+.output/
+.vinext/
+.cloudflare/
+next-env.d.ts
 out/
 build/
 dist/
@@ -19,6 +23,9 @@ dist/
 .env*.local
 .env.development
 .env.production
+
+# JWT Key Rotation
+.jwt-keys.json
 
 # Logs
 logs/
@@ -67,3 +74,7 @@ public/uploads/
 # Misc
 .turbo/
 *.tsbuildinfo
+
+# TLS certificates for nginx (keep the folder, never the keys)
+nginx/ssl/*
+!nginx/ssl/.gitkeep

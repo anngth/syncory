@@ -10,13 +10,7 @@ import { FileUploadFactory } from './services/file-upload.factory';
 @Module({
   imports: [ConfigModule],
   controllers: [FilesController],
-  providers: [
-    FilesService,
-    S3Service,
-    CloudinaryService,
-    LocalStorageService,
-    FileUploadFactory,
-  ],
+  providers: [FilesService, S3Service, CloudinaryService, LocalStorageService, FileUploadFactory],
   exports: [FilesService],
 })
 export class FilesModule {}
