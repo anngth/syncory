@@ -104,11 +104,7 @@ export class MessagesService {
     return message;
   }
 
-  async findChannelMessages(
-    channelId: string,
-    paginationDto: PaginationDto,
-    userId: string,
-  ): Promise<PaginationResult<Record<string, unknown>>> {
+  async findChannelMessages(channelId: string, paginationDto: PaginationDto, userId: string) {
     await this.assertChannelReadable(channelId, userId);
     const { page = 1, limit = 50 } = paginationDto;
     const skip = (page - 1) * limit;
@@ -135,12 +131,7 @@ export class MessagesService {
       }),
     ]);
 
-    return new PaginationResult(
-      (messages as Record<string, unknown>[]).reverse(),
-      total,
-      page,
-      limit,
-    );
+    return new PaginationResult(messages.reverse(), total, page, limit);
   }
 
   async findThreadReplies(
